@@ -1,0 +1,259 @@
+// ── State ──────────────────────────────────────────────
+let currentPage  = 1;
+let totalPages   = 1;
+let editingId    = null;
+let searchQuery  = '';
+
+// ── DOM helpers ────────────────────────────────────────
+const $ = id => document.getElementById(id);
+const formTitle    = $('form-title');
+const submitBtn    = $('submit-btn');
+const cancelBtn    = $('cancel-btn');
+const alertBox     = $('alert-box');
+const tableBody    = $('table-body');
+const searchInput  = $('search-input');
+const totalCount   = $('total-count');
+const paginationEl = $('pagination');
+
+// ── Validation (JS - Bonus) ────────────────────────────
+function validateForm() {
+  let valid = true;
+  const fields = ['ime', 'prezime', 'email'];
+
+  fields.forEach(f => {
+    const input = $('f-' + f);
+    const errEl = document.querySelector(`[data-for="${f}"]`);
+    input.classList.remove('error');
+    errEl.style.display = 'none';
+    errEl.textContent   = '';
+  });
+
+  const ime     = $('f-ime').value.trim();
+  const prezime = $('f-prezime').value.trim();
+  const email   = $('f-email').value.trim();
+
+  if (!ime) {
+    showFieldError('ime', 'Ime je obavezno.'); valid = false;
+  }
+  if (!prezime) {
+    showFieldError('prezime', 'Prezime je obavezno.'); valid = false;
+  }
+  if (!email) {
+    showFieldError('email', 'Email je obavezan.'); valid = false;
+  } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    showFieldError('email', 'Email format nije ispravan.'); valid = false;
+  }
+
+  return valid;
+}
+
+function showFieldError(field, msg) {
+  const input = $('f-' + field);
+  const errEl = document.querySelector(`[data-for="${field}"]`);
+  input.classList.add('error');
+  errEl.textContent   = msg;
+  errEl.style.display = 'block';
+}
+
+// ── Alert ──────────────────────────────────────────────
+function showAlert(msg, type = 'success') {
+  alertBox.className       = `alert alert-${type}`;
+  alertBox.textContent     = msg;
+  alertBox.style.display   = 'block';
+  setTimeout(() => { alertBox.style.display = 'none'; }, 3500);
+}
+
+// ── Load users ─────────────────────────────────────────
+function loadUsers(page = 1) {
+  currentPage = page;
+  tableBody.innerHTML = '<tr><td colspan="5" class="loading">⏳ Učitavam...</td></tr>';
+
+  const url = `read.php?page=${page}&search=${encodeURIComponent(searchQuery)}`;
+
+  fetch(url)
+    .then(r => r.json())
+    .then(data => {
+      if (!data.success) {
+        tableBody.innerHTML = `<tr><td colspan="5" class="empty-state"><div class="icon">⚠️</div>Greška pri učitavanju.</td></tr>`;
+        return;
+      }
+
+      totalPages = data.total_pages || 1;
+      if (totalCount) totalCount.textContent = data.total;
+
+      if (data.users.length === 0) {
+        tableBody.innerHTML = `<tr><td colspan="5"><div class="empty-state"><div class="icon">👤</div>Nema korisnika.</div></td></tr>`;
+        renderPagination();
+        return;
+      }
+
+      tableBody.innerHTML = data.users.map(u => {
+        const initials = (u.ime[0] + u.prezime[0]).toUpperCase();
+        return `
+          <tr>
+            <td class="id-badge">#${u.id}</td>
+            <td>
+              <div class="user-name-cell">
+                <div class="user-avatar">${initials}</div>
+                <span>${escHtml(u.ime)} ${escHtml(u.prezime)}</span>
+              </div>
+            </td>
+            <td>${escHtml(u.email)}</td>
+            <td>${formatDate(u.created_at)}</td>
+            <td>
+              <div class="td-actions">
+                <button class="btn btn-edit" onclick="startEdit(${u.id}, '${escHtml(u.ime)}', '${escHtml(u.prezime)}', '${escHtml(u.email)}')">✏️ Edit</button>
+                <button class="btn btn-delete" onclick="deleteUser(${u.id}, '${escHtml(u.ime)} ${escHtml(u.prezime)}')">🗑️ Delete</button>
+              </div>
+            </td>
+          </tr>`;
+      }).join('');
+
+      renderPagination();
+    })
+    .catch(() => {
+      tableBody.innerHTML = `<tr><td colspan="5" class="empty-state"><div class="icon">❌</div>Greška pri konekciji.</td></tr>`;
+    });
+}
+
+// ── Pagination ─────────────────────────────────────────
+function renderPagination() {
+  if (!paginationEl) return;
+  if (totalPages <= 1) { paginationEl.innerHTML = ''; return; }
+
+  let html = `<button class="page-btn" onclick="loadUsers(${currentPage - 1})" ${currentPage === 1 ? 'disabled' : ''}>‹</button>`;
+
+  for (let i = 1; i <= totalPages; i++) {
+    html += `<button class="page-btn ${i === currentPage ? 'active' : ''}" onclick="loadUsers(${i})">${i}</button>`;
+  }
+
+  html += `<button class="page-btn" onclick="loadUsers(${currentPage + 1})" ${currentPage === totalPages ? 'disabled' : ''}>›</button>`;
+  paginationEl.innerHTML = html;
+}
+
+// ── Create / Update submit ─────────────────────────────
+$('user-form').addEventListener('submit', function(e) {
+  e.preventDefault();
+  if (!validateForm()) return;
+
+  const formData = new FormData(this);
+  const url = editingId ? 'update.php' : 'create.php';
+
+  if (editingId) formData.append('id', editingId);
+
+  submitBtn.disabled   = true;
+  submitBtn.textContent = editingId ? '⏳ Ažuriram...' : '⏳ Dodajem...';
+
+  fetch(url, { method: 'POST', body: formData })
+    .then(r => r.json())
+    .then(data => {
+      if (data.success) {
+        showAlert(data.message, 'success');
+        resetForm();
+        loadUsers(currentPage);
+      } else {
+        showAlert(data.errors.join(' '), 'error');
+      }
+    })
+    .catch(() => showAlert('Greška pri slanju podataka.', 'error'))
+    .finally(() => {
+      submitBtn.disabled    = false;
+      submitBtn.textContent = editingId ? '💾 Sačuvaj izmjene' : '➕ Dodaj korisnika';
+    });
+});
+
+// ── Edit ───────────────────────────────────────────────
+function startEdit(id, ime, prezime, email) {
+  editingId = id;
+  $('f-ime').value     = ime;
+  $('f-prezime').value = prezime;
+  $('f-email').value   = email;
+  formTitle.textContent  = '✏️ Uredi korisnika';
+  submitBtn.textContent  = '💾 Sačuvaj izmjene';
+  cancelBtn.style.display = 'block';
+  $('f-ime').focus();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+// ── Cancel edit ────────────────────────────────────────
+cancelBtn.addEventListener('click', resetForm);
+
+function resetForm() {
+  editingId = null;
+  $('user-form').reset();
+  formTitle.textContent   = '➕ Dodaj korisnika';
+  submitBtn.textContent   = '➕ Dodaj korisnika';
+  cancelBtn.style.display = 'none';
+
+  // Clear field errors
+  document.querySelectorAll('.field-error').forEach(el => el.style.display = 'none');
+  document.querySelectorAll('input').forEach(el => el.classList.remove('error'));
+}
+
+// ── Delete ─────────────────────────────────────────────
+function deleteUser(id, name) {
+  // SweetAlert (Bonus) - fallback na confirm ako SweetAlert nije dostupan
+  const doDelete = () => {
+    const formData = new FormData();
+    formData.append('id', id);
+
+    fetch('delete.php', { method: 'POST', body: formData })
+      .then(r => r.json())
+      .then(data => {
+        if (data.success) {
+          showAlert(data.message, 'success');
+          if (editingId === id) resetForm();
+          loadUsers(currentPage);
+        } else {
+          showAlert(data.errors.join(' '), 'error');
+        }
+      })
+      .catch(() => showAlert('Greška pri brisanju.', 'error'));
+  };
+
+  if (typeof Swal !== 'undefined') {
+    Swal.fire({
+      title: 'Obrisati korisnika?',
+      text: `Da li ste sigurni da želite obrisati "${name}"?`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#6c63ff',
+      cancelButtonColor: '#ff6584',
+      confirmButtonText: 'Da, obriši!',
+      cancelButtonText: 'Odustani',
+      background: '#1a1d27',
+      color: '#e8eaf0',
+    }).then(result => { if (result.isConfirmed) doDelete(); });
+  } else {
+    if (confirm(`Obrisati korisnika "${name}"?`)) doDelete();
+  }
+}
+
+// ── Search ─────────────────────────────────────────────
+let searchTimeout;
+searchInput.addEventListener('input', function() {
+  clearTimeout(searchTimeout);
+  searchTimeout = setTimeout(() => {
+    searchQuery = this.value.trim();
+    loadUsers(1);
+  }, 400);
+});
+
+// ── Utils ──────────────────────────────────────────────
+function escHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatDate(dt) {
+  if (!dt) return '—';
+  const d = new Date(dt);
+  return d.toLocaleDateString('bs-BA', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+// ── Init ───────────────────────────────────────────────
+loadUsers();
